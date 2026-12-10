@@ -51,7 +51,7 @@ public class EmployeeActivitiesService(
             .AsNoTracking()
             .Include(x => x.Activity)
             .Include(x => x.Promotion)
-            // CarriedFromPromotionId == null: exclude carry-over clones, which would double-list an activity.
+            // The flag also marks adopted pending activities, not only carry-over clones; both are hidden here.
             .Where(x => x.EmployeeId == employeeId && x.CarriedFromPromotionId == null);
 
         if (status.HasValue)

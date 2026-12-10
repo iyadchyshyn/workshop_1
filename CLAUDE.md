@@ -7,7 +7,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 LeoHR is an internal web app for HR staff (employee records, promotions, onboarding, activities).
 **Frontend:** Angular 21 (`leohr.client/`). **Backend:** ASP.NET Core Web API, .NET 10 / C# 14 (`LeoHR.Server/`).
 The user base is tiny — a single company's HR team. **Don't over-engineer:** no high-load caching, no
-premature abstraction. Simple, readable code wins.
+premature abstraction. Simple, readable code wins. The Employee API list cache is the exception: it
+keeps a short outage from failing every request (see `memory/employee-api-cache.md`).
 
 ## Commands
 
@@ -25,8 +26,10 @@ cd LeoHR.Server && dotnet run --launch-profile Test    # backend on https://loca
 cd leohr.client && npm start                            # frontend on https://localhost:5002
 ```
 
-The Angular dev server proxies `/api` to the backend, `/connect/*` to the identity server, and `/v1` to
-TimeTracking (`src/proxy.conf.js`). Run alone (no backend env vars) it proxies `/api` to the deployed test API.
+The Angular dev server proxies `/api` to the backend (`src/proxy.conf.js`). With `ASPNETCORE_HTTPS_PORT`
+or `ASPNETCORE_URLS` set, that is the local backend; otherwise it is `https://test.leohr.leobit.co`.
+Token, userinfo, revocation and JWKS calls are proxied to the test identity server. `/connect/authorize`
+is not proxied: the browser goes to the identity server directly.
 
 ### Backend (`LeoHR.Server/`)
 
@@ -34,10 +37,12 @@ TimeTracking (`src/proxy.conf.js`). Run alone (no backend env vars) it proxies `
 dotnet build LeoHR.Server/LeoHR.Server.csproj
 dotnet format LeoHR.Server/LeoHR.Server.csproj --verify-no-changes --severity warn   # CI enforces this
 dotnet ef migrations add <Name> --project LeoHR.Server                               # EF is design-time via LeoHrDbContextFactory
+dotnet test LeoHR.Server.IntegrationTests                                            # starts its own Postgres via Testcontainers (needs Docker)
 ```
 
-Migrations are applied automatically on startup (`db.Database.MigrateAsync()` in `Program.cs`), which also
-seeds reference data via `LeoHrSeeder`. `<TreatWarningsAsErrors>`-style analysis is on
+Migrations are applied automatically on startup (`db.Database.MigrateAsync()` in `Program.cs`). Seed data
+lives in those migrations: `HasData` for read-only lists, raw SQL in `Up()` for HR-editable rows.
+`<TreatWarningsAsErrors>`-style analysis is on
 (`CodeAnalysisTreatWarningsAsErrors`, `EnforceCodeStyleInBuild`) — a warning fails the build.
 
 ### Frontend (`leohr.client/`)
@@ -47,21 +52,24 @@ npm install                       # CI uses: npm ci --legacy-peer-deps
 npm run lint                      # angular-eslint; template prefer-control-flow is an ERROR
 npm run format:check              # prettier (npm run format to fix)
 npm run build                     # prod build; add -- --configuration=test for the Test build
-npm test                          # Angular @angular/build:unit-test runner — NOTE: there are currently no *.spec.ts files
+npm test                          # Angular @angular/build:unit-test runner (a few *.spec.ts files under promotions/)
 ```
 
 A husky `pre-commit` hook runs `lint-staged` (prettier + `eslint --fix` on staged files).
 
-There is no backend test project. There are no frontend tests yet.
+### Tests
+
+- `LeoHR.Server.IntegrationTests/`: backend integration tests; CI runs them on every MR (see `memory/ci-integration-tests.md`).
+- `e2e/`: Playwright tests against the deployed Test environment (`cd e2e && npm test`, see `e2e/README.md`).
 
 ## Big-picture architecture
 
-### Two databases, one read-only
+### One database, plus the Employee API
 
-| Context | DB | Access |
+| Store | Where | Access |
 |---|---|---|
 | `LeoHrDbContext` | PostgreSQL (local Docker in dev) | read/write, `UseSnakeCaseNamingConvention`, EF migrations |
-| `TimeTrackingDbContext` | external SQL Server (`leobit.database.windows.net`) | **read-only** — `SaveChanges` throws; `NoTracking`; source of employee/time data; needs VPN |
+| Employee API (`IEmployeeApiClient`) | `test.api.employee.leobit.co` on Development and Test, `api.employee.leobit.co` in Production | read-only HTTP: the employee list and per-user history. There is no `TimeTrackingDbContext` |
 
 Enum columns use `HasConversion<string>()`, so adding a new enum value (e.g. a Technology track) needs no
 migration — see `LeoHR.Server/README.md`.
@@ -71,18 +79,26 @@ migration — see `LeoHR.Server/README.md`.
 
 ### Config & secrets
 
-`appsettings.{Environment}.json` is committed (logging, identity authority, the local LeoHR connection string).
-`secrets.{Environment}.json` is **gitignored** and holds the TimeTracking connection string; it is loaded by
-`Program.cs` and, at design time, by `LeoHrDbContextFactory`. Copy `secrets.template.json` to
-`secrets.Test.json` / `secrets.Production.json`. Environments: **Test** (local dev and the test server) and
-**Production**.
+`appsettings.{Environment}.json` is committed (logging, identity authority, feature flags).
+`secrets.{Environment}.json` is **gitignored** and holds the LeoHR connection string, the Employee API
+client secret and the SMTP credentials. It is loaded by `Program.cs` and, at design time, by
+`LeoHrDbContextFactory`. Copy `secrets.template.json` to `secrets.Development.json`, `secrets.Test.json`
+and `secrets.Production.json`. Environments: **Development**, **Test** (local dev and the test server)
+and **Production**. Development and Test both use the test identity server.
 
 ### Auth
 
 OIDC against Leobit IdentityServer (`test.identity.leobit.co` / `identity.leobit.co`). Client uses
-`angular-oauth2-oidc`; server uses JwtBearer (`AddLeoHRAuthentication`). Two authorization policies:
-`Policies.Default` (the default policy) and `Policies.Manage`. Controllers are `[Authorize]`; manage-only
-actions add `[Authorize(Policy = nameof(Policies.Manage))]`.
+`angular-oauth2-oidc`; server uses JwtBearer (`AddLeoHRAuthentication`). Policies live in `Policies.cs`.
+`Policies.Default` is the fallback (signed in, with a user id). The others:
+
+- `Integrations` — access token scope `leohr.integrations` (other apps posting events).
+- `Manage` — `LeoHRManage` write. `ManageRead` is read or write. `ManageAdmin` is read-write.
+- `OnboardingWrite` — `LeoHROnboarding` write. `OnboardingAdmin` is read-write. `OnboardingTasks` is
+  onboarding read, or a signed-in user who has tasks assigned to them.
+
+Controllers are `[Authorize]` (the fallback already requires sign-in). A stricter action adds
+`[Authorize(Policy = nameof(Policies.Manage))]`, or whichever policy fits.
 
 ### Backend — Vertical Slice Architecture
 
@@ -150,9 +166,15 @@ LeoHR.Server/
    - Fix a violation in the MR that meets it.
 4. **`Shared/`** holds cross-cutting infra (DbContexts, email, auth, Employee API) and types used by 2+ slices. Entities live in `Models/Entities/`.
 5. **Register in `Program.cs`** as `AddScoped<IXxx, XxxService>()`. Never forward a `Shared/` interface with `GetRequiredService<…Service>()`.
-6. **Results, not exceptions:** services return `Result`/`Result<T>`; controllers call `.ToActionResult()`.
+6. **Results, not exceptions:** services return `Result`/`Result<T>`; controllers call `.ToActionResult()`. A duplicate is `DuplicateResourceError` (409); every other broken business rule is `BusinessRuleError` (400).
 7. **Audited entities inherit `BaseAuditableEntity`**; never set its fields by hand.
 8. **Comments:** one line for a non-obvious *why*. Never describe UI behaviour.
 9. **HR-editable seed data** goes in raw SQL in a migration's `Up()`, not `HasData` (a later seed change overwrites HR's edits). `HasData` is only for read-only lists.
-10. **API dates are UTC `DateTime`:** every date in a response is a `DateTime` in UTC (ISO 8601 with `Z`); the client converts it to local time for display. Don't return `DateOnly`.
-11. **List endpoints are paged:** take a filter model derived from `BaseFilterModel` (`PageNumber`, `PageSize`) `[FromQuery]` and return `PagedResult<T>` (`Shared/Models/Filter/`). Never return a bare `List<T>`.
+10. **API dates:** a timestamp is a UTC `DateTime` (ISO 8601 with `Z`); the client converts it to local time for display. A calendar date (due date, start date, probation review) is a `DateOnly` (`yyyy-MM-dd`). Don't use `DateTime` for a date that has no time of day.
+11. **Growing lists are paged:** promotions, employee search and my-tasks take a filter model derived from `BaseFilterModel` (`PageNumber`, `PageSize`) `[FromQuery]` and return `PagedResult<T>` (`Shared/Models/Filter/`). A small reference or settings list (activities, criteria, templates, roles) may return `List<T>`.
+12. **Employee data is personal data (GDPR):** never log personal fields (names, emails) or put them in error messages. Treat logging, exports and new endpoints as sensitive. Only the HR roles that need the data may see it; flag any change that widens who can.
+
+## Team memory
+
+`memory/` holds verified, non-obvious knowledge (gotchas, decisions and their reasons). Read `memory/README.md`
+and open only the notes that match the task. When a note disagrees with the code, trust the code and fix the note.

@@ -26,8 +26,8 @@ internal sealed class EmployeeActivityData(LeoHrDbContext db)
         return db.Activities.Where(a => a.IsActive && integrationCategories.Contains(a.Category));
     }
 
-    // Standalone activities only: excludes carry-over clones (CarriedFromPromotionId != null), which are
-    // promotion-derived and not independently readable or editable.
+    // CarriedFromPromotionId marks carry-over clones and adopted pending activities alike, so this hides both.
+    // To exclude only clones, check the status: clones are always Approved.
     public IQueryable<EmployeeActivityEntity> FindUserActivity(string employeeId, int id)
     {
         return db.EmployeeActivities.Where(x => x.Id == id

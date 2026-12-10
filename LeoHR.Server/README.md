@@ -69,7 +69,7 @@ LeoHR.Server/
 │   ├── EmailTemplates/
 │   └── AppSettings/               ← Same pattern, even for cross-cutting features
 ├── Shared/                        ← Everything cross-feature (behavior AND passive types)
-│   ├── Data/                      ← LeoHrDbContext, TimeTrackingDbContext
+│   ├── Data/                      ← LeoHrDbContext
 │   ├── Employees/                 ← IEmployeeApiClient, IEmployeeLookup (Employee API)
 │   ├── EmployeeActivities/        ← IPromotionActivities (a write the EmployeeActivities slice owns)
 │   ├── Email/                     ← IEmailSender + impl

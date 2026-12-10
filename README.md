@@ -14,12 +14,12 @@ from `LeoHrDbContext` and writes to them only through the owning slice. Full gui
 [`LeoHR.Server/README.md`](LeoHR.Server/README.md); the enforced rules are in
 [`CLAUDE.md`](CLAUDE.md).
 
-### Two databases
+### Data
 
-| Context | Database | Access |
-|---|---|---|
-| `LeoHrDbContext` | PostgreSQL (local Docker in dev) | read/write, snake_case, EF migrations applied on startup |
-| `TimeTrackingDbContext` | external SQL Server (`leobit.database.windows.net`) | **read-only** — `SaveChanges` throws; source of employee and time-report data; needs VPN |
+LeoHR's own data is PostgreSQL through `LeoHrDbContext` (local Docker in dev): read/write, snake_case,
+EF migrations applied on startup. Employee records and history come from the Employee API
+(`IEmployeeApiClient`): `test.api.employee.leobit.co` on Development and Test,
+`api.employee.leobit.co` in Production. There is no `TimeTrackingDbContext`.
 
 `LeoHrDbContext.SaveChangesAsync` fills audit fields (`CreatedAt`/`CreatedById`/`UpdatedAt`/`UpdatedBy`)
 for `BaseAuditableEntity` — never set them by hand. Enum columns use `HasConversion<string>()`, so a
@@ -28,8 +28,9 @@ new enum value needs no migration.
 ### Config, secrets, auth
 
 `appsettings.{Environment}.json` is committed; `secrets.{Environment}.json` is gitignored and holds
-the TimeTracking connection string (see "Set up secrets" below). Environments are **Test** (local dev
-and the test server) and **Production**. Auth is OIDC against Leobit IdentityServer, with two
+the LeoHR connection string, the Employee API client secret and the SMTP credentials (see "Set up
+secrets" below). Environments are **Development**, **Test** (local dev and the test server) and
+**Production**. Auth is OIDC against Leobit IdentityServer, with two
 policies: `Policies.Default` and `Policies.Manage` (manage-only controller actions add
 `[Authorize(Policy = nameof(Policies.Manage))]`).
 
@@ -90,7 +91,7 @@ These are per-promotion accounting artefacts, not activities the employee owns:
 - [.NET 10 SDK](https://dotnet.microsoft.com/download)
 - [Node.js 20+](https://nodejs.org/)
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-- Access to `leobit.database.windows.net` for the TimeTracking database (VPN or office network may be required)
+- Network access to the Employee API and Leobit IdentityServer
 
 ## Getting started
 
@@ -107,39 +108,31 @@ This starts a local PostgreSQL instance (port 5432) and pgAdmin (port 8080) for 
 
 ### 3. Set up secrets
 
-Non-sensitive settings (`Logging`, `IdentityServer.Authority`, the LeoHR DB connection string) are stored in `appsettings.{Environment}.json` and committed to git.  
-Sensitive values (the TimeTracking connection string) are stored in **`secrets.{Environment}.json`** files — these are **gitignored** and must be created manually.
+Non-sensitive settings (`Logging`, `IdentityServer.Authority`, feature flags) are stored in `appsettings.{Environment}.json` and committed to git.
+Sensitive values (the LeoHR connection string, the Employee API client secret, SMTP credentials) are stored in **`secrets.{Environment}.json`** files — these are **gitignored** and must be created manually.
 
 #### Where to get credentials
 
-TimeTracking credentials are stored in the team password manager (TeamPass).  
+The Employee API client secret and the SMTP username and password are in the team password manager (TeamPass).
 If you don't have access, ask a teammate or the project lead.
 
 #### Create the files
 
-Copy the template and fill in the real values:
+Copy the template. The `LeoHr` connection string in it already points at the local Docker container.
 
 ```powershell
+Copy-Item LeoHR.Server\secrets.template.json LeoHR.Server\secrets.Development.json
 Copy-Item LeoHR.Server\secrets.template.json LeoHR.Server\secrets.Test.json
 Copy-Item LeoHR.Server\secrets.template.json LeoHR.Server\secrets.Production.json
 ```
 
-Then open each file and fill in the TimeTracking connection string:
+Then open each file and replace `EmployeeApi:Auth:ClientSecret` and `Email:Credentials`. Local `dotnet run --launch-profile Test` reads `secrets.Test.json`.
 
-```json
-{
-  "ConnectionStrings": {
-    "TimeTracking": "Server=...;Database=...;User ID=...;Password=...;MultipleActiveResultSets=True;TrustServerCertificate=True;"
-  }
-}
-```
-
-| Secrets file | Environment | Database |
-|---|---|---|
-| `secrets.Test.json` | Local dev / Test server | LeobitTimetrackingTest |
-| `secrets.Production.json` | Production | LeobitTimetracking |
-
-The `LeoHr` connection string is already pre-configured in `appsettings.Test.json` and points to the local Docker container — no manual setup needed.
+| Secrets file | Used by |
+|---|---|
+| `secrets.Development.json` | Development launch profile |
+| `secrets.Test.json` | Local Test profile and the Test server |
+| `secrets.Production.json` | Production |
 
 #### Verify the files are ignored by git
 
@@ -149,7 +142,7 @@ After creating the files, confirm they are not tracked:
 git status
 ```
 
-`secrets.Test.json` and `secrets.Production.json` must **not** appear in the output.
+`secrets.Development.json`, `secrets.Test.json` and `secrets.Production.json` must **not** appear in the output.
 
 ### 4. Run (recommended — Visual Studio)
 
