@@ -46,6 +46,29 @@ public class OnboardingFlowsService(
         return [.. flows.Select(f => OnboardingFlowMapper.MapToDto(f, names, warningContext, types, tasksWithFields))];
     }
 
+    // `today` is the caller's local date: the server runs in UTC, so its own date can be a day off for HR.
+    public async Task<Result<List<StartingSoonFlowDto>>> GetStartingSoon(DateOnly today)
+    {
+        DateOnly windowEnd = today.AddDays(7);
+        var rows = await db.OnboardingFlows
+            .AsNoTracking()
+            .Where(f => f.StartDate >= today && f.StartDate <= windowEnd)
+            .OrderBy(f => f.StartDate)
+            .ThenBy(f => f.Id)
+            .Select(f => new { f.Id, f.FullName, f.StartDate, f.ResponsiblePersonId })
+            .ToListAsync();
+
+        Dictionary<string, string> names = await employeeLookup.GetNamesByIdsAsync(
+            rows.Select(r => r.ResponsiblePersonId).Distinct());
+        return Result.Ok(rows
+            .Select(r => new StartingSoonFlowDto(
+                r.Id,
+                r.FullName,
+                r.StartDate,
+                names.GetValueOrDefault(r.ResponsiblePersonId, string.Empty)))
+            .ToList());
+    }
+
     public async Task<Result<OnboardingFlowDto>> GetById(int id)
     {
         OnboardingFlowEntity? flow = await data.QueryWithTasks().AsNoTracking().FirstOrDefaultAsync(f => f.Id == id);

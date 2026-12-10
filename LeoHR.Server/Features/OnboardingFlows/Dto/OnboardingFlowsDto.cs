@@ -121,4 +121,11 @@ public record ApplyRecheckRequest(
 
 public record ApplyRecheckResultDto(int AssignedCount);
 
+public record StartingSoonFlowDto(
+    int Id,
+    string FullName,
+    DateOnly StartDate,
+    string ResponsiblePersonName
+);
+
 internal sealed record OnboardingTypeInfo(string Name, bool IsArchived);

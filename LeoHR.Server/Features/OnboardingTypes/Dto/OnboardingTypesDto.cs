@@ -22,6 +22,8 @@ public record OnboardingTypesDto(
 
 public record SetTypeArchivedRequest(bool IsArchived);
 
+public record TypeFlowDto(int FlowId, string FullName, DateOnly StartDate);
+
 public record TypeTemplateSelectionDto(int TemplateId, bool IsEnabled);
 
 public record OnboardingTypeDetailDto(
